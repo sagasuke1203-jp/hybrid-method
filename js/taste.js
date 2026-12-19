@@ -3,7 +3,12 @@
 //
 // 計算: 最終値 = 基本値 + 品種の補正 + 精製方法の補正 + 焙煎度の補正 → 1〜5 に収める
 //   基本値: 産地を選んでいればその産地の値。産地がなく地域だけなら地域の国の平均。どちらもなければすべて3。
+//     産地は4つまで選べる(ブレンド)。割合はわからないので、ラベルの表記順(選んだ順)に重みを付けた平均にする。
+//     重みは順位の逆順: 2つなら 2:1、3つなら 3:2:1、4つなら 4:3:2:1。
+//   品種は複数選べる。選んだ品種の補正を均等に平均して足す。
 //   選んでいない項目や、データにない id は補正なしとして扱う。
+// 選択は { region, origins: [...], varieties: [...], process, roast }。
+//   前の形 { origin, variety } もそのまま受け付ける。
 // 値はすべて data/coffee/*.json にある。数値を直すときは JSON だけ書き換えればよい。
 (function (root, factory) {
   var api = factory();
@@ -17,8 +22,9 @@
   var MIN = 1, MAX = 5;
   var NEUTRAL = { acidity: 3, sweetness: 3, body: 3, aroma: 3, bitterness: 3 };
   var FILES = { regions: 'regions.json', origins: 'origins.json', varieties: 'varieties.json', processes: 'processes.json', roasts: 'roasts.json' };
-  // 補正を持つ項目と、data のどのリストを見るか
-  var DELTA_AXES = { variety: 'varieties', process: 'processes', roast: 'roasts' };
+  var MAX_ORIGINS = 4;
+  // 補正を1つだけ選ぶ項目と、data のどのリストを見るか(品種は複数なので別に扱う)
+  var DELTA_AXES = { process: 'processes', roast: 'roasts' };
 
   function clamp(x) { return Math.min(MAX, Math.max(MIN, x)); }
   function round1(x) { return Math.round(x * 10) / 10; }
@@ -40,22 +46,75 @@
     return out;
   }
 
+  function idList(list, one) {
+    if (Array.isArray(list)) return list.filter(function (x) { return typeof x === 'string' && x; });
+    return typeof one === 'string' && one ? [one] : [];
+  }
+  function uniq(ids) { return ids.filter(function (id, i) { return ids.indexOf(id) === i; }); }
+
+  // 選択を今の形にそろえる。重複は外し、産地は先頭から MAX_ORIGINS まで
+  function normSel(sel) {
+    sel = sel || {};
+    return {
+      region: sel.region || null,
+      origins: uniq(idList(sel.origins, sel.origin)).slice(0, MAX_ORIGINS),
+      varieties: uniq(idList(sel.varieties, sel.variety)),
+      process: sel.process || null,
+      roast: sel.roast || null
+    };
+  }
+
+  // 表記順の重み(合計1)。n=3 → [3/6, 2/6, 1/6]
+  function originWeights(n) {
+    var sum = n * (n + 1) / 2, out = [];
+    for (var i = 0; i < n; i++) out.push((n - i) / sum);
+    return out;
+  }
+
+  // 選んだ産地のうちデータにあるものと、その重み。[{ origin, weight }]
+  function blend(sel, data) {
+    var found = normSel(sel).origins.map(function (id) { return findById(data.origins, id); }).filter(Boolean);
+    var w = originWeights(found.length);
+    return found.map(function (o, i) { return { origin: o, weight: w[i] }; });
+  }
+
   // 補正を足す前の値
   function baseFor(sel, data) {
-    var o = findById(data.origins, sel.origin);
-    if (o) return copy(o.base);
-    var r = findById(data.regions, sel.region);
+    var parts = blend(sel, data);
+    if (parts.length === 1) return copy(parts[0].origin.base);
+    if (parts.length > 1) {
+      var out = {};
+      KEYS.forEach(function (k) {
+        out[k] = round1(parts.reduce(function (s, p) { return s + p.origin.base[k] * p.weight; }, 0));
+      });
+      return out;
+    }
+    var r = findById(data.regions, normSel(sel).region);
     var avg = r && regionAverage(r, data.origins);
     return avg || copy(NEUTRAL);
   }
 
+  // 選んだ品種の補正の平均。1つも選んでいなければ null
+  function varietyDelta(sel, data) {
+    var found = normSel(sel).varieties.map(function (id) { return findById(data.varieties, id); }).filter(Boolean);
+    if (!found.length) return null;
+    var out = {};
+    KEYS.forEach(function (k) {
+      out[k] = round1(found.reduce(function (s, v) { return s + v.delta[k]; }, 0) / found.length);
+    });
+    return out;
+  }
+
   function compose(sel, data) {
-    sel = sel || {};
+    sel = normSel(sel);
     var out = baseFor(sel, data);
+    var deltas = [varietyDelta(sel, data)];
     Object.keys(DELTA_AXES).forEach(function (axis) {
       var it = findById(data[DELTA_AXES[axis]], sel[axis]);
-      if (!it) return;
-      KEYS.forEach(function (k) { out[k] += it.delta[k]; });
+      if (it) deltas.push(it.delta);
+    });
+    deltas.forEach(function (d) {
+      if (d) KEYS.forEach(function (k) { out[k] += d[k]; });
     });
     KEYS.forEach(function (k) { out[k] = clamp(round1(out[k])); });
     return out;
@@ -65,19 +124,19 @@
 
   // 選んだ産地(なければ地域の国すべて)。どちらもなければ null
   function originsInScope(sel, data) {
-    var o = findById(data.origins, sel.origin);
-    if (o) return [o];
-    var r = findById(data.regions, sel.region);
+    var parts = blend(sel, data);
+    if (parts.length) return parts.map(function (p) { return p.origin; });
+    var r = findById(data.regions, normSel(sel).region);
     if (!r) return null;
     return (r.origins || []).map(function (id) { return findById(data.origins, id); }).filter(Boolean);
   }
 
   // 品種(axis='variety')や精製方法(axis='process')を、その産地でよく見かけるものと、それ以外に分ける。
+  //   産地を複数選んでいれば、どれか1つでよく見かければよく見かけるものとする
   //   品種: origins.json の varieties に載っているものがよく見かけるもの
   //   精製: processes.json の onlyIn がなければどこでも見かける。あればその国だけ
   //   産地も地域も選んでいなければ、すべてよく見かけるものとして扱う
   function splitCommon(axis, sel, data) {
-    sel = sel || {};
     var list = data[axis === 'variety' ? 'varieties' : 'processes'] || [];
     var scope = originsInScope(sel, data);
     if (!scope) return { common: list.slice(), other: [] };
@@ -95,16 +154,18 @@
     return out;
   }
 
-  // 選んだ品種・精製方法のうち、その産地ではあまり見かけないもの
+  // 選んだ品種(axis='variety')や精製方法(axis='process')のうち、その産地ではあまり見かけないものの id
+  function unusualIds(axis, sel, data) {
+    sel = normSel(sel);
+    var picked = axis === 'variety' ? sel.varieties : (sel.process ? [sel.process] : []);
+    if (!picked.length) return [];
+    var other = splitCommon(axis, sel, data).other.map(function (it) { return it.id; });
+    return picked.filter(function (id) { return other.indexOf(id) >= 0; });
+  }
+
+  // あまり見かけないものを含む項目('variety' / 'process')
   function unusual(sel, data) {
-    sel = sel || {};
-    var res = [];
-    ['variety', 'process'].forEach(function (axis) {
-      if (!sel[axis]) return;
-      var other = splitCommon(axis, sel, data).other;
-      if (other.some(function (it) { return it.id === sel[axis]; })) res.push(axis);
-    });
-    return res;
+    return ['variety', 'process'].filter(function (axis) { return unusualIds(axis, sel, data).length > 0; });
   }
 
   // JSON を手で直したときの書き間違いを見つける。問題がなければ空の配列
@@ -168,9 +229,10 @@
   }
 
   return {
-    KEYS: KEYS, NAMES: NAMES, NEUTRAL: NEUTRAL, FILES: FILES,
+    KEYS: KEYS, NAMES: NAMES, NEUTRAL: NEUTRAL, FILES: FILES, MAX_ORIGINS: MAX_ORIGINS,
     clamp: clamp, findById: findById, regionAverage: regionAverage,
-    baseFor: baseFor, compose: compose, validate: validate,
-    splitCommon: splitCommon, unusual: unusual
+    normSel: normSel, originWeights: originWeights, blend: blend,
+    baseFor: baseFor, varietyDelta: varietyDelta, compose: compose, validate: validate,
+    splitCommon: splitCommon, unusual: unusual, unusualIds: unusualIds
   };
 });

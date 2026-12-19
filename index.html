@@ -310,6 +310,7 @@ section { display: flex; flex-direction: column; gap: 12px; }
 .bt-panel { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px; display: flex; flex-direction: column; gap: 18px; }
 .bt-axis { display: flex; flex-direction: column; gap: 6px; }
 .bt-label { font-size: 13px; color: var(--muted); font-weight: 700; }
+.bt-label small { font-size: 12px; font-weight: 500; margin-left: 8px; }
 .bt-sub { padding-left: 10px; border-left: 2px solid var(--line); }
 .bt-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .bt-chips button {
@@ -321,6 +322,10 @@ section { display: flex; flex-direction: column; gap: 12px; }
 .bt-chips button.none[aria-pressed="true"] { color: var(--bg); }
 .bt-chips button.other { border-style: dashed; }
 .bt-chips button.other[aria-pressed="true"] { border-style: solid; }
+.bt-chips button .ord { font-family: var(--font-num); margin-right: 3px; }
+.bt-chips button:disabled { opacity: 0.4; cursor: default; }
+.bt-picked { font-size: 13px; color: var(--muted); }
+.bt-picked b { color: var(--ink); }
 .bt-chips button.bt-more { background: transparent; border-style: dashed; color: var(--muted); font-weight: 700; }
 .bt-result { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 16px; align-items: center; border-top: 1px solid var(--line); padding-top: 16px; }
 .bt-radar { width: 100%; max-width: 340px; justify-self: center; display: block; }
@@ -495,13 +500,13 @@ section { display: flex; flex-direction: column; gap: 12px; }
   <div id="beanView" class="view" hidden>
     <header>
       <h1>豆の味の傾向</h1>
-      <p class="byline">産地・品種・精製方法・焙煎度を選ぶと、酸味・甘み・コク・香り・苦味の目安が出る。どれも選ばなくてよい。</p>
+      <p class="byline">産地・品種・精製方法・焙煎度を選ぶと、酸味・甘み・コク・香り・苦味の目安が出る。どれも選ばなくてよい。ブレンドは産地をラベルの表記順に選ぶ。</p>
     </header>
     <div class="bt-status" id="btStatus" aria-live="polite">読み込み中…</div>
     <div class="bt-panel" id="btPanel" hidden>
       <div class="bt-axis"><span class="bt-label" id="bl-region">地域</span><div class="bt-chips" id="bc-region" role="group" aria-labelledby="bl-region"></div></div>
-      <div class="bt-axis bt-sub" id="btOriginBox"><span class="bt-label" id="bl-origin">産地</span><div class="bt-chips" id="bc-origin" role="group" aria-labelledby="bl-origin"></div></div>
-      <div class="bt-axis"><span class="bt-label" id="bl-variety">品種</span><div class="bt-chips" id="bc-variety" role="group" aria-labelledby="bl-variety"></div></div>
+      <div class="bt-axis bt-sub" id="btOriginBox"><span class="bt-label" id="bl-origin">産地<small>ブレンドは表記順に4つまで</small></span><div class="bt-chips" id="bc-origin" role="group" aria-labelledby="bl-origin"></div><p class="bt-picked" id="btPicked" hidden></p></div>
+      <div class="bt-axis"><span class="bt-label" id="bl-variety">品種<small>複数選べる</small></span><div class="bt-chips" id="bc-variety" role="group" aria-labelledby="bl-variety"></div></div>
       <div class="bt-axis"><span class="bt-label" id="bl-process">精製方法</span><div class="bt-chips" id="bc-process" role="group" aria-labelledby="bl-process"></div></div>
       <div class="bt-axis"><span class="bt-label" id="bl-roast">焙煎度</span><div class="bt-chips" id="bc-roast" role="group" aria-labelledby="bl-roast"></div></div>
       <div class="bt-result">
@@ -538,7 +543,7 @@ section { display: flex; flex-direction: column; gap: 12px; }
 </div>
 
 <!-- 更新したら ?v= の番号を上げる(古いスクリプトがブラウザのキャッシュから使われないように) -->
-<script src="js/taste.js?v=11"></script>
+<script src="js/taste.js?v=12"></script>
 <script src="js/grind.js?v=11"></script>
 <script>
 (function () {
@@ -1308,7 +1313,8 @@ section { display: flex; flex-direction: column; gap: 12px; }
   var view = load('nhm.view', 'recipe');
   if (view !== 'bean' && view !== 'mill') view = 'recipe';
   var BT = null, btLoading = false;
-  var BT_DELTA = [['variety', 'varieties', '品種'], ['process', 'processes', '精製'], ['roast', 'roasts', '焙煎']];
+  var BT_DELTA = [['process', 'processes', '精製'], ['roast', 'roasts', '焙煎']]; // 1つだけ選ぶ補正。品種は複数なので別
+  var BT_ORD = ['①', '②', '③', '④'];
   var BT_RADAR = ['acidity', 'aroma', 'sweetness', 'body', 'bitterness']; // 似た指標が隣り合う並び
   var btSel = (function () {
     try { var o = JSON.parse(load('nhm.beanSel', '{}')); return o && typeof o === 'object' ? o : {}; } catch (e) { return {}; }
@@ -1377,32 +1383,57 @@ section { display: flex; flex-direction: column; gap: 12px; }
       btStatus('豆のデータを読み込めなかった。通信できる場所で、もう一度「豆の味」を押してください。');
     }).then(function () { btLoading = false; });
   }
-  // 保存していた選択のうち、データから消えたものは外す。産地があれば地域は産地に合わせる
+  // 保存していた選択を今の形(産地・品種は配列)にそろえ、データから消えたものは外す。
+  // 産地があって地域がなければ、1つ目の産地の地域を開く
   function btCleanSel() {
-    if (!Taste.findById(BT.origins, btSel.origin)) btSel.origin = null;
+    btSel = Taste.normSel(btSel);
+    btSel.origins = btSel.origins.filter(function (id) { return Taste.findById(BT.origins, id); });
+    btSel.varieties = btSel.varieties.filter(function (id) { return Taste.findById(BT.varieties, id); });
     if (!Taste.findById(BT.regions, btSel.region)) btSel.region = null;
-    if (btSel.origin) {
-      var owner = BT.regions.filter(function (r) { return r.origins.indexOf(btSel.origin) >= 0; })[0];
+    if (btSel.origins.length && !btSel.region) {
+      var owner = BT.regions.filter(function (r) { return r.origins.indexOf(btSel.origins[0]) >= 0; })[0];
       btSel.region = owner ? owner.id : null;
     }
     BT_DELTA.forEach(function (a) { if (!Taste.findById(BT[a[1]], btSel[a[0]])) btSel[a[0]] = null; });
+  }
+  // 産地と品種は複数選べる。ほかは1つ
+  function btList(axis) { return axis === 'origin' ? btSel.origins : axis === 'variety' ? btSel.varieties : null; }
+  function btIsOn(axis, id) {
+    var list = btList(axis);
+    if (list) return id ? list.indexOf(id) >= 0 : !list.length;
+    return (id || null) === (btSel[axis] || null);
   }
   function btChips(items) {
     return '<button type="button" class="none" data-id="">指定なし</button>' +
       items.map(function (i) { return '<button type="button" data-id="' + esc(i.id) + '">' + esc(i.name) + '</button>'; }).join('');
   }
+  function btPct(w) { return Math.round(w * 100) + '%'; }
+  // 地域の国を並べる。選んだ国には表記順の番号を付け、4つ選んだらほかは押せなくする。
+  // 選んだ国は地域を切り替えても残り、ブレンドなら下に順番と重みを出す
   function btOriginChips() {
-    var r = Taste.findById(BT.regions, btSel.region);
+    var r = Taste.findById(BT.regions, btSel.region), full = btSel.origins.length >= Taste.MAX_ORIGINS;
     $('btOriginBox').hidden = !r;
-    $('bc-origin').innerHTML = r ? btChips(r.origins.map(function (id) { return Taste.findById(BT.origins, id); })) : '';
+    $('bc-origin').innerHTML = r ? '<button type="button" class="none" data-id="">指定なし</button>' +
+      r.origins.map(function (id) { return Taste.findById(BT.origins, id); }).filter(Boolean).map(function (o) {
+        var n = btSel.origins.indexOf(o.id);
+        return '<button type="button" data-id="' + esc(o.id) + '"' + (full && n < 0 ? ' disabled' : '') + '>' +
+          (n >= 0 ? '<span class="ord">' + BT_ORD[n] + '</span>' : '') + esc(o.name) + '</button>';
+      }).join('') : '';
+    var parts = Taste.blend(btSel, BT);
+    $('btPicked').hidden = parts.length < 2;
+    $('btPicked').innerHTML = parts.length < 2 ? '' : 'ブレンド: ' + parts.map(function (p, i) {
+      return BT_ORD[i] + '<b>' + esc(p.origin.name) + '</b> ' + btPct(p.weight);
+    }).join(' → ') + '(割合は仮)';
   }
   function btPick(axis, id) {
-    btSel[axis] = id || null;
-    if (axis === 'region') {
-      var r = Taste.findById(BT.regions, btSel.region);
-      if (!r || r.origins.indexOf(btSel.origin) < 0) btSel.origin = null; // 地域を変えたら国は選び直し
-      btOriginChips();
-    }
+    var list = btList(axis);
+    if (list) {
+      var i = id ? list.indexOf(id) : -1;
+      if (!id) list.length = 0;
+      else if (i >= 0) list.splice(i, 1); // もう一度押すと外れて、後ろの番号が繰り上がる
+      else if (axis !== 'origin' || list.length < Taste.MAX_ORIGINS) list.push(id);
+    } else btSel[axis] = id || null;
+    if (axis === 'region' && !btSel.region) btSel.origins = []; // 地域の「指定なし」は産地もすべて外す
     save('nhm.beanSel', JSON.stringify(btSel));
     btRender();
   }
@@ -1415,7 +1446,7 @@ section { display: flex; flex-direction: column; gap: 12px; }
     var html = btChips(sp.common);
     if (sp.other.length) {
       html += sp.other.map(function (i) {
-        var hide = !open && i.id !== btSel[axis];
+        var hide = !open && !btIsOn(axis, i.id);
         return '<button type="button" class="other" data-id="' + esc(i.id) + '"' + (hide ? ' hidden' : '') + '>' + esc(i.name) + '</button>';
       }).join('');
       // 開閉ボタンは常に一番後ろ
@@ -1427,7 +1458,6 @@ section { display: flex; flex-direction: column; gap: 12px; }
   function btBuild() {
     $('bc-region').innerHTML = btChips(BT.regions);
     $('bc-roast').innerHTML = btChips(BT.roasts);
-    btOriginChips();
     ['region', 'origin', 'variety', 'process', 'roast'].forEach(function (axis) {
       $('bc-' + axis).addEventListener('click', function (e) {
         var b = e.target.closest('button'); if (!b) return;
@@ -1470,29 +1500,39 @@ section { display: flex; flex-direction: column; gap: 12px; }
   }
   function btValsText(label, v) { return label + ' ' + Taste.KEYS.map(function (k) { return Taste.NAMES[k] + v[k]; }).join('  '); }
   function btRender() {
+    btOriginChips();
     btAxisChips('variety');
     btAxisChips('process');
     ['region', 'origin', 'variety', 'process', 'roast'].forEach(function (axis) {
       var bs = $('bc-' + axis).querySelectorAll('button[data-id]');
-      for (var i = 0; i < bs.length; i++) bs[i].setAttribute('aria-pressed', String((bs[i].getAttribute('data-id') || null) === (btSel[axis] || null)));
+      for (var i = 0; i < bs.length; i++) bs[i].setAttribute('aria-pressed', String(btIsOn(axis, bs[i].getAttribute('data-id'))));
     });
-    var odd = Taste.unusual(btSel, BT);
     var final = Taste.compose(btSel, BT), base = Taste.baseFor(btSel, BT);
     btRadar(final, base);
     $('btScores').innerHTML = Taste.KEYS.map(function (k) {
       return '<li><span>' + Taste.NAMES[k] + '</span><span class="track"><span class="fill" style="width:' + (final[k] / 5 * 100) + '%"></span></span><span class="val num">' + final[k].toFixed(1) + '</span></li>';
     }).join('');
     var notes = [];
-    var o = Taste.findById(BT.origins, btSel.origin), r = Taste.findById(BT.regions, btSel.region);
-    if (o) notes.push(['産地', o.name, o.note, btValsText('基本値', o.base)]);
-    else if (r) notes.push(['地域', r.name, r.note + '国を選ばないときは、この地域の国の平均で表示する。', btValsText('平均', base)]);
+    var parts = Taste.blend(btSel, BT), r = Taste.findById(BT.regions, btSel.region), multi = parts.length > 1;
+    parts.forEach(function (p, i) {
+      notes.push([multi ? '産地' + BT_ORD[i] : '産地', p.origin.name + (multi ? ' ' + btPct(p.weight) : ''), p.origin.note, btValsText('基本値', p.origin.base)]);
+    });
+    if (multi) {
+      notes.push(['ブレンド', '参考値', '配合の割合はわからないので、ラベルの表記順に ' + parts.map(function (p) { return btPct(p.weight); }).join('・') +
+        ' の重みで平均した。実際の配合とは違うことがある。', btValsText('平均', base)]);
+    } else if (!parts.length && r) notes.push(['地域', r.name, r.note + '国を選ばないときは、この地域の国の平均で表示する。', btValsText('平均', base)]);
+    var oddV = Taste.unusualIds('variety', btSel, BT), oddP = Taste.unusualIds('process', btSel, BT);
+    var vs = btSel.varieties.map(function (id) { return Taste.findById(BT.varieties, id); }).filter(Boolean);
+    vs.forEach(function (v) { notes.push(['品種', v.name, v.note, btDeltaText(v.delta), oddV.indexOf(v.id) >= 0]); });
+    if (vs.length > 1) notes.push(['品種', '平均', vs.length + '品種の補正を均等に平均して足す。', btDeltaText(Taste.varietyDelta(btSel, BT))]);
     BT_DELTA.forEach(function (a) {
       var it = Taste.findById(BT[a[1]], btSel[a[0]]);
-      if (it) notes.push([a[2], it.name, it.note, btDeltaText(it.delta), odd.indexOf(a[0]) >= 0]);
+      if (it) notes.push([a[2], it.name, it.note, btDeltaText(it.delta), a[0] === 'process' && oddP.indexOf(it.id) >= 0]);
     });
+    var rare = (multi ? 'ブレンドのどの産地でも' : parts.length ? 'この産地では' : 'この地域では') + 'あまり見かけない組み合わせ';
     $('btNotes').innerHTML = notes.length ? notes.map(function (n) {
       return '<li><span class="k">' + n[0] + '</span><span><b>' + esc(n[1]) + '</b> ' + esc(n[2]) +
-        (n[4] ? '<span class="u">' + (o ? 'この産地' : 'この地域') + 'ではあまり見かけない組み合わせ</span>' : '') +
+        (n[4] ? '<span class="u">' + rare + '</span>' : '') +
         '<span class="d">' + esc(n[3]) + '</span></span></li>';
     }).join('') : '<li><span class="empty">条件を選ぶと、ここに傾向が出る。何も選ばないときは、すべて3の真ん中で表示する。</span></li>';
   }

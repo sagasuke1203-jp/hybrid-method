@@ -140,6 +140,63 @@ test('計算しても元のデータは書き換わらない', () => {
   assert.equal(JSON.stringify(data), before);
 });
 
+test('表記順の重み: 2つは 2:1、3つは 3:2:1、4つは 4:3:2:1', () => {
+  const r = (a) => a.map((x) => Math.round(x * 1000) / 1000);
+  assert.deepEqual(T.originWeights(1), [1]);
+  assert.deepEqual(r(T.originWeights(2)), [0.667, 0.333]);
+  assert.deepEqual(r(T.originWeights(3)), [0.5, 0.333, 0.167]);
+  assert.deepEqual(r(T.originWeights(4)), [0.4, 0.3, 0.2, 0.1]);
+});
+
+test('ブレンド: 表記順の重みで産地の基本値を平均する', () => {
+  // ブラジル(酸味2・香り2.5) 2/3 + エチオピア(酸味3.5・香り4.5) 1/3
+  const r = T.compose({ origins: ['brazil', 'ethiopia'] }, data);
+  assert.equal(r.acidity, 2.5);
+  assert.equal(r.aroma, 3.2);
+  // 順番を入れ替えるとエチオピア寄りになる
+  const rev = T.compose({ origins: ['ethiopia', 'brazil'] }, data);
+  assert.equal(rev.acidity, 3);
+  assert.ok(rev.aroma > r.aroma);
+});
+
+test('ブレンドの産地は4つまで。重複とデータにない id は外す', () => {
+  const sel = T.normSel({ origins: ['brazil', 'brazil', 'colombia', 'ethiopia', 'kenya', 'guatemala'] });
+  assert.deepEqual(sel.origins, ['brazil', 'colombia', 'ethiopia', 'kenya']);
+  const parts = T.blend({ origins: ['mars', 'kenya'] }, data);
+  assert.equal(parts.length, 1);
+  assert.equal(parts[0].weight, 1);
+  assert.deepEqual(T.compose({ origins: ['mars', 'kenya'] }, data), T.findById(data.origins, 'kenya').base);
+});
+
+test('産地を選んでいれば地域の平均より優先する(複数でも)', () => {
+  assert.deepEqual(T.compose({ region: 'asia', origins: ['brazil', 'ethiopia'] }, data), T.compose({ origins: ['brazil', 'ethiopia'] }, data));
+});
+
+test('前の形 { origin, variety } もそのまま使える', () => {
+  assert.deepEqual(T.normSel({ origin: 'kenya', variety: 'sl28' }).origins, ['kenya']);
+  assert.deepEqual(T.compose({ origin: 'kenya', variety: 'sl28' }, data), T.compose({ origins: ['kenya'], varieties: ['sl28'] }, data));
+});
+
+test('品種を複数選ぶと補正を均等に平均する', () => {
+  // ブルボン(甘み+0.5) と ティピカ(甘み+0.5・コク-0.5) → 甘み+0.5・コク-0.25
+  const d = T.varietyDelta({ varieties: ['bourbon', 'typica'] }, data);
+  assert.equal(d.sweetness, 0.5);
+  assert.equal(d.body, -0.2);
+  assert.equal(T.varietyDelta({}, data), null);
+  // 1品種なら今までと同じ
+  assert.deepEqual(T.varietyDelta({ varieties: ['sl28'] }, data), T.findById(data.varieties, 'sl28').delta);
+  // 同じ品種を重ねても平均は変わらない
+  assert.deepEqual(T.compose({ origin: 'kenya', varieties: ['sl28', 'sl28'] }, data), T.compose({ origin: 'kenya', variety: 'sl28' }, data));
+});
+
+test('あまり見かけない品種は1つずつ判定する。ブレンドならどれかの産地で見かければよい', () => {
+  assert.deepEqual(T.unusualIds('variety', { origin: 'kenya', varieties: ['sl28', 'castillo'] }, data), ['castillo']);
+  assert.deepEqual(T.unusual({ origin: 'kenya', varieties: ['sl28', 'castillo'] }, data), ['variety']);
+  assert.deepEqual(T.unusualIds('variety', { origins: ['kenya', 'colombia'], varieties: ['sl28', 'castillo'] }, data), []);
+  const pr = ids(T.splitCommon('process', { origins: ['brazil', 'indonesia'] }, data).common);
+  assert.ok(pr.includes('pulped') && pr.includes('wethulled'));
+});
+
 test('validate は書き間違いを見つける', () => {
   const bad = loadData();
   bad.origins[0].base.acidity = 7;

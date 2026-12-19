@@ -2,7 +2,7 @@
 // 自分のファイルはネット優先(更新がすぐ届く)、つながらないときはキャッシュを使う。
 // Google Fonts はキャッシュ優先。
 // ファイル一覧を変えたときは CACHE の番号を上げる。
-var CACHE = 'nhm-v4';
+var CACHE = 'nhm-v5';
 var SHELL = [
   './',
   'index.html',
